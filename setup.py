@@ -1,6 +1,6 @@
 from setuptools import setup
 
-package_name = 'path_planner3'
+package_name = 'line_bezier'
 
 setup(
     name=package_name,
@@ -19,7 +19,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'path_generator = path_planner3.path_generator:main',
+            'line_bezier = line_bezier.line_bezier:main',
         ],
     },
 )

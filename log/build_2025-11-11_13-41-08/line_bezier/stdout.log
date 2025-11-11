@@ -1,0 +1,30 @@
+running egg_info
+creating build/line_bezier/line_bezier.egg-info
+writing build/line_bezier/line_bezier.egg-info/PKG-INFO
+writing dependency_links to build/line_bezier/line_bezier.egg-info/dependency_links.txt
+writing entry points to build/line_bezier/line_bezier.egg-info/entry_points.txt
+writing requirements to build/line_bezier/line_bezier.egg-info/requires.txt
+writing top-level names to build/line_bezier/line_bezier.egg-info/top_level.txt
+writing manifest file 'build/line_bezier/line_bezier.egg-info/SOURCES.txt'
+reading manifest file 'build/line_bezier/line_bezier.egg-info/SOURCES.txt'
+writing manifest file 'build/line_bezier/line_bezier.egg-info/SOURCES.txt'
+running build
+running build_py
+creating /home/lyj/urop/src/line_bezeir/build/line_bezier/build
+creating /home/lyj/urop/src/line_bezeir/build/line_bezier/build/lib
+creating /home/lyj/urop/src/line_bezeir/build/line_bezier/build/lib/line_bezier
+copying line_bezier/__init__.py -> /home/lyj/urop/src/line_bezeir/build/line_bezier/build/lib/line_bezier
+copying line_bezier/line_bezier.py -> /home/lyj/urop/src/line_bezeir/build/line_bezier/build/lib/line_bezier
+running install
+running install_lib
+creating /home/lyj/urop/src/line_bezeir/install/line_bezier/lib/python3.10/site-packages/line_bezier
+copying /home/lyj/urop/src/line_bezeir/build/line_bezier/build/lib/line_bezier/__init__.py -> /home/lyj/urop/src/line_bezeir/install/line_bezier/lib/python3.10/site-packages/line_bezier
+copying /home/lyj/urop/src/line_bezeir/build/line_bezier/build/lib/line_bezier/line_bezier.py -> /home/lyj/urop/src/line_bezeir/install/line_bezier/lib/python3.10/site-packages/line_bezier
+byte-compiling /home/lyj/urop/src/line_bezeir/install/line_bezier/lib/python3.10/site-packages/line_bezier/__init__.py to __init__.cpython-310.pyc
+byte-compiling /home/lyj/urop/src/line_bezeir/install/line_bezier/lib/python3.10/site-packages/line_bezier/line_bezier.py to line_bezier.cpython-310.pyc
+running install_data
+running install_egg_info
+Copying build/line_bezier/line_bezier.egg-info to /home/lyj/urop/src/line_bezeir/install/line_bezier/lib/python3.10/site-packages/line_bezier-0.0.2-py3.10.egg-info
+running install_scripts
+Installing line_bezier script to /home/lyj/urop/src/line_bezeir/install/line_bezier/lib/line_bezier
+writing list of installed files to '/home/lyj/urop/src/line_bezeir/build/line_bezier/install.log'

@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>path_planner3</name>
+  <name>line_bezier</name>
   <version>0.0.2</version>
   <description>Bezier curve path planner using /clicked_point and /map for obstacle-aware trajectory generation</description>
 

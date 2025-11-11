@@ -1,0 +1,3 @@
+[console_scripts]
+line_bezier = line_bezier.line_bezier:main
+

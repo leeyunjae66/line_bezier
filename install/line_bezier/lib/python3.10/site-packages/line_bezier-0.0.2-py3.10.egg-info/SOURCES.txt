@@ -1,0 +1,16 @@
+package.xml
+setup.cfg
+setup.py
+build/line_bezier/line_bezier.egg-info/PKG-INFO
+build/line_bezier/line_bezier.egg-info/SOURCES.txt
+build/line_bezier/line_bezier.egg-info/dependency_links.txt
+build/line_bezier/line_bezier.egg-info/entry_points.txt
+build/line_bezier/line_bezier.egg-info/requires.txt
+build/line_bezier/line_bezier.egg-info/top_level.txt
+build/line_bezier/line_bezier.egg-info/zip-safe
+line_bezier/__init__.py
+line_bezier/line_bezier.py
+resource/line_bezier
+test/test_copyright.py
+test/test_flake8.py
+test/test_pep257.py

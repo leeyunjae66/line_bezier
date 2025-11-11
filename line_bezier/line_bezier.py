@@ -2,21 +2,19 @@
 # -*- coding: utf-8 -*-
 
 """
-ROS2 PathGenerator:
-- /clicked_point (geometry_msgs/PointStamped) 로 제어점(cp) 수집 (4개 단위 → 3차 베지어 1세그먼트)
-- /map (nav_msgs/OccupancyGrid) 구독해 장애물 정보를 원(인플레이트 반경)으로 변환
-- 디카스텔쥬 분할 기반 충돌 구간 탐색 → 내부 제어점(1,2) 외측으로 살짝 밀어 안전거리 확보
-- 최종 베지어 곡선을 샘플링하여 /path (nav_msgs/Path) 발행
-
-의존:
-  - rclpy, numpy
-  - SciPy 없이 동작(간단한 반복-밀어내기 방식). 고급 QP 최적화로 바꾸고 싶으면 SciPy 추가 후 교체 가능.
+ROS2 PathGenerator (2-click → segment → random cubic Bezier init):
+- /clicked_point (geometry_msgs/PointStamped) : 2개 클릭 → 선분 형성
+- 선분 기준 초기 3차 베지어 랜덤 샘플링 (t1=0.3, t2=0.6, offset=|segment|/10)
+- /map (nav_msgs/OccupancyGrid) → 원형 장애물 세트 구축
+- De Casteljau 분할 + AABB 프루닝으로 충돌 구간 탐색
+- 내부 제어점(P1,P2) 외측으로 밀어 보정
+- /path (nav_msgs/Path) 발행
 """
 
 import math
 from dataclasses import dataclass
 from typing import List, Tuple, Sequence
-from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy  # ★ QoS 추가
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 
 import numpy as np
 import rclpy as rp
@@ -38,7 +36,7 @@ def lerp2(p: Point, q: Point, t: float) -> Point:
 
 
 def de_casteljau_split(ctrl: Sequence[Point], t: float):
-    """3차 포함 임의 차수 베지어 분할: 왼쪽/오른쪽 제어점 반환"""
+    """임의 차수 베지어 분할: 왼쪽/오른쪽 제어점 반환"""
     work = [list(ctrl)]
     n = len(ctrl) - 1
     for _ in range(1, n + 1):
@@ -160,8 +158,8 @@ def find_intervals_bezier_hits(
 # ------------------------------
 class PathGenerator(Node):
     """
-    클릭된 지점을 기반으로 3차 베지어 곡선을 생성하고,
-    /map으로부터 장애물 정보를 구독하여 /path로 발행하는 ROS 2 노드.
+    2개의 클릭 지점으로 선분을 만들고, 선분을 토대로
+    랜덤 초기 3차 베지어를 구성한 뒤 기존 방식으로 안전 보정하여 /path 발행.
     """
 
     def __init__(self):
@@ -175,30 +173,30 @@ class PathGenerator(Node):
             PointStamped, "/clicked_point", self.clicked_point_callback, 10
         )
 
-        # QoS: map_server는 보통 Transient Local(Latched) + Reliable
         qos_map = QoSProfile(depth=1)
         qos_map.reliability = ReliabilityPolicy.RELIABLE
-        qos_map.durability  = DurabilityPolicy.TRANSIENT_LOCAL
-        self.create_subscription(OccupancyGrid, "/map", self.map_callback, qos_map)  # ★ QoS 적용
+        qos_map.durability = DurabilityPolicy.TRANSIENT_LOCAL
+        self.create_subscription(OccupancyGrid, "/map", self.map_callback, qos_map)
 
-        # === 파라미터(필요하면 ros2 param으로 바꿀 수 있음) ===
-        self.robot_radius = 0.20  # [m] 로봇 반경
-        self.safety_margin = 0.05  # [m] 추가 여유
-        self.samples_per_curve = 80  # Path 샘플 개수
-        self.flat_eps = 5e-3  # 디카스텔쥬 평탄성 임계
-        self.occ_threshold = 100  # 점유판정 기준(보통 100: 확실한 점유)
+        # === 파라미터 ===
+        self.robot_radius = 0.20      # [m]
+        self.safety_margin = 0.05     # [m]
+        self.samples_per_curve = 80   # Path 샘플 개수
+        self.flat_eps = 5e-3          # 디카스텔쥬 평탄성 임계
+        self.occ_threshold = 100      # 점유판정 기준
 
         # === 내부 상태 ===
-        self.cp_list: List[np.ndarray] = []  # 클릭된 제어점 리스트(3D)
-        self.map_info = None  # 지도 메타정보 (해상도, origin 등)
-        self.obstacles: List[Obstacle] = []  # 원형 장애물 리스트
+        self.clicked_pairs: List[np.ndarray] = []  # 3D 포인트 누적 (두 점 단위로 처리)
+        self.map_info = None
+        self.obstacles: List[Obstacle] = []
+        self.rng = np.random.default_rng()         # 랜덤 초기화 전용
 
         self.get_logger().info(
-            "✅ PathGenerator 노드 실행: /clicked_point + /map 구독, /path 발행"
+            "✅ PathGenerator: 2-click → segment → random Bezier init → safe path"
         )
 
     # ----------------------------------------------------------------
-    # /map 콜백: OccupancyGrid를 받아 장애물 정보를 원(인플레이트)로 추출
+    # /map 콜백: OccupancyGrid → 원형 장애물 세트 추출
     # ----------------------------------------------------------------
     def map_callback(self, msg: OccupancyGrid):
         self.map_info = msg.info
@@ -210,12 +208,11 @@ class PathGenerator(Node):
 
         grid = np.array(msg.data, dtype=np.int16).reshape(height, width)
 
-        # 셀 대각선의 절반 + 로봇 반경 + 마진 => 보수적 반경
+        # 셀 대각선의 절반 + 로봇 반경 + 마진 → 보수적 반경
         r_cell = res * math.sqrt(2) * 0.5
         inflated_r = r_cell + self.robot_radius + self.safety_margin
 
         obstacles: List[Obstacle] = []
-        # OccupancyGrid 데이터는 (row=i(y), col=j(x))로 origin에서 +x, +y로 증가
         occ_idx = np.argwhere(grid >= self.occ_threshold)
         for (iy, ix) in occ_idx:
             cx = ox + (ix + 0.5) * res
@@ -228,32 +225,74 @@ class PathGenerator(Node):
         )
 
     # ----------------------------------------------------------------
-    # /clicked_point 콜백: 4개 모이면 3차 베지어 1세그먼트 생성
+    # /clicked_point 콜백: 2개 모이면 선분→랜덤 초기 베지어 생성
     # ----------------------------------------------------------------
     def clicked_point_callback(self, msg: PointStamped):
-        self.cp_list.append(np.array([msg.point.x, msg.point.y, msg.point.z], dtype=float))
+        self.clicked_pairs.append(
+            np.array([msg.point.x, msg.point.y, msg.point.z], dtype=float)
+        )
         self.get_logger().info(
-            f"[{len(self.cp_list)}] 지점 추가: x={msg.point.x:.3f}, y={msg.point.y:.3f}"
+            f"[{len(self.clicked_pairs)}] 지점 추가: x={msg.point.x:.3f}, y={msg.point.y:.3f}"
         )
 
-        if len(self.cp_list) % 4 == 0:
+        if len(self.clicked_pairs) % 2 == 0:
             if self.map_info is None:
                 self.get_logger().warn("⚠️ 아직 /map 데이터를 받지 못함. 맵 수신 후 생성하세요.")
                 return
 
-            last4_cps = self.cp_list[-4:]
-            self.get_logger().info("🟦 4개 지점 수신 → 안전 베지어 곡선 생성/발행")
-            self.generate_and_publish_bezier_path(last4_cps)
+            p0 = self.clicked_pairs[-2]
+            p3 = self.clicked_pairs[-1]
+            ctrl4 = self.build_initial_ctrl_from_segment(p0, p3)
+            self.get_logger().info("🟦 2개 지점 수신 → 랜덤 초기 베지어 생성 → 안전 보정/발행")
+            self.generate_and_publish_bezier_path(ctrl4)
 
     # ----------------------------------------------------------------
-    # 안전 곡선 계획기: 충돌구간 찾고 내부 CP(1,2) 외측으로 살짝 밀기(간단 근사)
+    # 선분 기반 랜덤 초기 3차 베지어 생성 (t1=0.3, t2=0.6, offset=|seg|/10)
+    # ----------------------------------------------------------------
+    def build_initial_ctrl_from_segment(self, p0_3d: np.ndarray, p3_3d: np.ndarray) -> List[np.ndarray]:
+        # 기본 점
+        p0 = p0_3d.copy()
+        p3 = p3_3d.copy()
+
+        # 선분 벡터 및 길이
+        dx, dy = p3[0] - p0[0], p3[1] - p0[1]
+        L = math.hypot(dx, dy)
+        if L < 1e-9:
+            # 두 점이 너무 가까우면 아주 작은 가짜 선분 생성
+            dx, dy, L = 1e-3, 0.0, 1e-3
+
+        # 단위 접선 / 법선
+        tx, ty = dx / L, dy / L
+        nx, ny = -ty, tx  # 좌측 법선
+
+        # 파라미터 및 오프셋
+        t1, t2 = 0.3, 0.6
+        base_off = L / 10.0  # 요구 사항
+
+        # 무작위 좌/우 및 크기 가변(±20%)
+        s1 = 1.0 if self.rng.random() < 0.5 else -1.0
+        s2 = 1.0 if self.rng.random() < 0.5 else -1.0
+        k1 = float(self.rng.uniform(0.8, 1.2))
+        k2 = float(self.rng.uniform(0.8, 1.2))
+
+        # 선분 위 보간점
+        q1x, q1y = (p0[0] + t1 * dx, p0[1] + t1 * dy)
+        q2x, q2y = (p0[0] + t2 * dx, p0[1] + t2 * dy)
+
+        # 제어점 P1, P2 (법선 방향 오프셋 적용)
+        p1 = np.array([q1x + s1 * k1 * base_off * nx,
+                       q1y + s1 * k1 * base_off * ny,
+                       (1 - t1) * p0[2] + t1 * p3[2]], dtype=float)
+        p2 = np.array([q2x + s2 * k2 * base_off * nx,
+                       q2y + s2 * k2 * base_off * ny,
+                       (1 - t2) * p0[2] + t2 * p3[2]], dtype=float)
+
+        return [p0, p1, p2, p3]
+
+    # ----------------------------------------------------------------
+    # 안전 곡선 계획기: 기존 충돌-구간 기반 CP 외측 밀기
     # ----------------------------------------------------------------
     def plan_safe_curve(self, ctrl_3d: Sequence[np.ndarray]) -> List[Point]:
-        """
-        입력: 4개 제어점(3D), 출력: 충돌 완화 후 2D(x,y) 제어점
-        - 장애물 없으면 그대로 반환
-        - 간단 반복으로 충돌 구간의 중점/양끝에서 외측법선 방향으로 내부 CP 두 개를 이동
-        """
         if len(ctrl_3d) != 4:
             return [(float(p[0]), float(p[1])) for p in ctrl_3d]
 
@@ -262,24 +301,22 @@ class PathGenerator(Node):
         if not obstacles:
             return ctrl2d
 
-        max_passes = 40          # 반복 강화
-        base_step = 0.05         # 최소 밀어내기
-        k = 0.8                  # 침투량 비례 계수
+        max_passes = 40
+        base_step = 0.05
+        k = 0.8
 
         for _ in range(max_passes):
             intervals = find_intervals_bezier_hits(
                 ctrl2d, obstacles, flat_eps=self.flat_eps, max_depth=28
             )
             if not intervals:
-                break  # 충돌 없음
+                break
 
             moved = False
             for (a, b) in intervals:
-                # 구간의 시작/중간/끝 3지점을 모두 보정
                 for tmid in (a, 0.5 * (a + b), b):
                     xmid, ymid = bezier_eval(ctrl2d, tmid)
 
-                    # 중점에서 가장 가까운 원형 장애물 찾기
                     best_obs = None
                     best_d = 1e9
                     best_c = None
@@ -294,24 +331,20 @@ class PathGenerator(Node):
                     if best_obs is None:
                         continue
 
-                    # 외측 법선
                     vx, vy = (xmid - best_c[0], ymid - best_c[1])
                     nrm = math.hypot(vx, vy) + 1e-12
                     nx, ny = vx / nrm, vy / nrm
 
-                    # 침투량 기반 가변 push
                     dist = math.hypot(xmid - best_c[0], ymid - best_c[1])
-                    penetr = max(0.0, best_r - dist)  # 장애물 내부에 있으면 양수
+                    penetr = max(0.0, best_r - dist)
                     push = max(base_step, k * (penetr + self.safety_margin))
 
-                    # 내부 제어점(1,2)만 이동
                     P = list(ctrl2d)
                     P[1] = (P[1][0] + push * nx, P[1][1] + push * ny)
                     P[2] = (P[2][0] + push * nx, P[2][1] + push * ny)
                     ctrl2d = P
                     moved = True
 
-            # 이번 패스에서 전혀 못 밀었으면 step을 키워 탈출 유도
             if not moved:
                 base_step *= 1.5
 
@@ -321,10 +354,8 @@ class PathGenerator(Node):
     # 베지어 곡선 생성(안전 보정 포함) 및 Path 발행
     # ----------------------------------------------------------------
     def generate_and_publish_bezier_path(self, control_points: Sequence[np.ndarray]):
-        # 1) 2D 안전 곡선으로 CP 보정
         safe_ctrl2d = self.plan_safe_curve(control_points)
 
-        # 2) Path 메시지 구성
         path_msg = Path()
         now = self.get_clock().now().to_msg()
         path_msg.header.stamp = now
@@ -335,14 +366,12 @@ class PathGenerator(Node):
         for i in range(N):
             t = float(i) / float(N - 1)
             x, y = bezier_eval(safe_ctrl2d, t)
-            # z는 입력 CP z를 그대로 베지어로 보간
             z = float(
                 (1 - t) ** 3 * control_points[0][2]
                 + 3 * (1 - t) ** 2 * t * control_points[1][2]
                 + 3 * (1 - t) * t ** 2 * control_points[2][2]
                 + t ** 3 * control_points[3][2]
             )
-
             ps = PoseStamped()
             ps.header.stamp = now
             ps.header.frame_id = "map"
@@ -355,7 +384,6 @@ class PathGenerator(Node):
         path_msg.poses = poses
         self.publisher_.publish(path_msg)
 
-        # 남은 충돌 구간이 있는지 로그로 확인(보수적)
         remain = find_intervals_bezier_hits(
             safe_ctrl2d, self.obstacles, flat_eps=self.flat_eps, max_depth=28
         )
@@ -365,14 +393,6 @@ class PathGenerator(Node):
             )
         else:
             self.get_logger().info(f"✅ 안전 경로 발행 완료: 샘플 {len(poses)}개")
-
-    # ----------------------------------------------------------------
-    # (선택) 타이머 기반 주기 재계획을 원하면 create_timer로 콜백 추가 가능
-    # ----------------------------------------------------------------
-    # def periodic_replan(self):
-    #     if len(self.cp_list) >= 4 and self.map_info is not None:
-    #         self.generate_and_publish_bezier_path(self.cp_list[-4:])
-
 
 # ------------------------------
 # main
